@@ -153,6 +153,7 @@ class Track:
         self.id = 0
         self.box = np.array(box, np.float32)
         self.vel = np.zeros(4, np.float32)
+        self.b0, self.t0, self.tb = self.box, t, t      # previous position, its time, time of .box
         self.label0 = label
         self.votes = {label: conf}
         self.conf = conf
@@ -175,19 +176,27 @@ class Track:
 
     def move(self, box, label, conf, t):
         box = np.array(box, np.float32)
-        dt = max(1e-3, t - self.t)
-        pred = self.box + self.vel * dt
+        pred = self.at(t, 9)
+        if self.tb < t:                                 # not already carried here by shift()
+            self.b0, self.t0 = self.box, self.tb
         k = 0.72
         new = pred * (1 - k) + box * k
-        self.vel = self.vel * 0.5 + (new - self.box) / dt * 0.5
-        self.box = new
+        self.vel = self.vel * 0.5 + (new - self.b0) / max(1e-3, t - self.t0) * 0.5
+        self.box, self.tb = new, t
         self.votes[label] = self.votes.get(label, 0) + conf
         self.conf = max(conf, self.conf * 0.97)
         self.hits += 1
         self.t = t
 
-    def at(self, t):
-        return self.box + self.vel * min(0.15, max(0.0, t - self.t))
+    def shift(self, dx, dy, t):
+        """The picture under this box moved."""
+        self.b0, self.t0 = self.box, self.tb
+        d = np.array((dx, dy, dx, dy), np.float32)
+        self.box, self.tb = self.box + d, t
+        self.vel = self.vel * 0.4 + d / max(1e-3, t - self.t0) * 0.6
+
+    def at(self, t, ahead=0.15):
+        return self.box + self.vel * min(ahead, max(0.0, t - self.tb))
 
 
 class Engine:
@@ -258,7 +267,7 @@ class Engine:
         self.tracks, self.texts = [], []
         self.count = 0
         self.n = 0
-        self.thumb = None
+        self.thumb = self.flow_img = None
         self.last_ocr = -9.0
         self.last_scene = -9.0
         self.scene_emb, self.scene_n = None, 0
@@ -322,7 +331,8 @@ class Engine:
     def _analyze(self, frame, t, live):
         h, w = frame.shape[:2]
         thumb = cv2.cvtColor(cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
-        if self.thumb is not None and np.abs(thumb - self.thumb).mean() > 34:
+        jump = 0.0 if self.thumb is None else np.abs(thumb - self.thumb).mean()
+        if jump > 34 or (self._follow(frame, t) < 0.2 and jump > 12):
             self.tracks, self.texts = [], []            # hard cut: nothing carries over
             self.scene_emb, self.scene_n, self.last_scene, self.last_ocr = None, 0, -9, -9
             self.epoch += 1
@@ -345,6 +355,42 @@ class Engine:
             self._scene(frame)
         self.n += 1
         return self.visible(t)
+
+    def _follow(self, frame, t):
+        """Carry every box along with the picture under it, so small boxes stay on when the camera moves.
+        Returns how much of the old picture was found again (near 0: a new shot)."""
+        s = 480 / max(frame.shape[:2])
+        g = cv2.cvtColor(cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        old, self.flow_img = self.flow_img, g
+        if old is None or old.shape != g.shape or not (self.tracks or self.texts):
+            return 1.0
+        H, W = g.shape
+        boxes = [k.box for k in self.tracks] + [np.asarray(x["box"], np.float32) for x in self.texts]
+        pts = []
+        for b in boxes:
+            x1, y1, x2, y2 = b * s
+            m = 0.1 if x2 - x1 > 40 else -0.25
+            mx, my = (x2 - x1) * m, (y2 - y1) * m
+            gx, gy = np.meshgrid(np.linspace(x1 + mx, x2 - mx, 6), np.linspace(y1 + my, y2 - my, 6))
+            pts.append(np.stack([gx.ravel(), gy.ravel()], -1))
+        p = np.concatenate(pts).astype(np.float32)[:, None]
+        opt = dict(winSize=(17, 17), maxLevel=4)
+        q, ok, _ = cv2.calcOpticalFlowPyrLK(old, g, p, None, **opt)
+        r, ok2, _ = cv2.calcOpticalFlowPyrLK(g, old, q, None, **opt)
+        p, q, r = p[:, 0], q[:, 0], r[:, 0]
+        on = (p[:, 0] >= 0) & (p[:, 1] >= 0) & (p[:, 0] < W) & (p[:, 1] < H)
+        good = (ok.ravel() > 0) & (ok2.ravel() > 0) & on & (np.abs(p - r).max(1) < 1.0)
+        move = (q - p) / s
+        for n, k in enumerate(self.tracks + self.texts):
+            m = good[n * 36:n * 36 + 36]
+            if m.sum() < 6:
+                continue
+            dx, dy = np.median(move[n * 36:n * 36 + 36][m], 0)
+            if isinstance(k, Track):
+                k.shift(dx, dy, t)
+            else:
+                k["box"] = np.asarray(k["box"], np.float32) + np.array((dx, dy, dx, dy), np.float32)
+        return good.sum() / max(1, on.sum()) if on.sum() > 30 else 1.0
 
     def _zooms(self, w, h, live):
         """One magnified look per frame (people first), so small things like watches show up."""
@@ -622,8 +668,9 @@ class Engine:
                 plate = False
                 for k in self.tracks:
                     if k.label == "license plate" and inside(box, k.box) > 0.6 and len(_norm(txt)) >= 4:
-                        if k.text is None or sc >= k.text[1]:
-                            k.text = (txt, float(sc))
+                        cut = k.box[0] < w * 0.03 or k.box[1] < h * 0.01 or k.box[2] > w * 0.97 or k.box[3] > h * 0.99
+                        if not cut and (k.text is None or sc >= k.text[1]):
+                            k.text = (re.sub(r"[^0-9A-Z\u00c4\u00d6\u00dc]+", " ", txt.upper()).strip(), float(sc))
                         plate = True
                 seen = self.all_text.setdefault(txt, dict(first=t, last=t, n=0, brand=None, plate=plate))
                 seen["last"], seen["n"] = t, seen["n"] + 1
