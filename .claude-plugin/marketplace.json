@@ -1,0 +1,7 @@
+{
+  "name": "terminator-pov-ai",
+  "owner": { "name": "yiza" },
+  "plugins": [
+    { "name": "terminator-pov", "source": "./", "description": "Terminator-style video analysis that runs on your own PC." }
+  ]
+}

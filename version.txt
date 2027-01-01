@@ -1,0 +1,4 @@
+VSVersionInfo(ffi=FixedFileInfo(filevers=(2,0,0,0), prodvers=(2,0,0,0)), kids=[
+ StringFileInfo([StringTable('040904B0', [StringStruct('ProductName','Terminator POV AI'), StringStruct('FileDescription','Terminator POV AI'),
+  StringStruct('FileVersion','2.0.0'), StringStruct('ProductVersion','2.0.0'), StringStruct('OriginalFilename','TerminatorPOV.exe')])]),
+ VarFileInfo([VarStruct('Translation',[1033,1200])])])

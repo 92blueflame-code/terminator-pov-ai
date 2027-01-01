@@ -1,0 +1,9 @@
+onnxruntime-directml
+opencv-python-headless
+numpy
+pillow
+rapidocr
+customtkinter
+windnd
+just_playback
+imageio-ffmpeg
