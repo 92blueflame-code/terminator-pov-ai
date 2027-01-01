@@ -146,6 +146,13 @@ def softmax(x):
     return p / p.sum()
 
 
+def _look(frame):
+    """Color fingerprint of a frame, to tell a cut from a moving camera."""
+    hsv = cv2.cvtColor(cv2.resize(frame, (120, 160), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+    h = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256])
+    return (h / h.sum()).astype(np.float32)
+
+
 class Track:
     _next = 1
 
@@ -267,7 +274,7 @@ class Engine:
         self.tracks, self.texts = [], []
         self.count = 0
         self.n = 0
-        self.thumb = self.flow_img = None
+        self.thumb = self.look = self.flow_img = None
         self.last_ocr = -9.0
         self.last_scene = -9.0
         self.scene_emb, self.scene_n = None, 0
@@ -332,11 +339,14 @@ class Engine:
         h, w = frame.shape[:2]
         thumb = cv2.cvtColor(cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
         jump = 0.0 if self.thumb is None else np.abs(thumb - self.thumb).mean()
-        if jump > 34 or (self._follow(frame, t) < 0.2 and jump > 12):
+        kept, look, old = self._follow(frame, t), _look(frame), self.look
+        change = 0.0 if old is None else cv2.compareHist(look, old, cv2.HISTCMP_BHATTACHARYYA)
+        # a shaky camera moves the picture but mostly keeps its colors (up to 0.36 measured), a cut changes them
+        if (change > 0.40 and jump > 34) or (change > 0.36 and kept < 0.2 and jump > 12):
             self.tracks, self.texts = [], []            # hard cut: nothing carries over
             self.scene_emb, self.scene_n, self.last_scene, self.last_ocr = None, 0, -9, -9
             self.epoch += 1
-        self.thumb = thumb
+        self.thumb, self.look = thumb, look
         dets = self.detect(frame)
         for (x1, y1, x2, y2) in self._zooms(w, h, live):
             big = self.detect(frame[y1:y2, x1:x2])

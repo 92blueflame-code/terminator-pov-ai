@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Turn a clip into an annotated clip (original audio and timing kept) and / or a report."""
-import os, re, subprocess
+import datetime, os, re, subprocess
 import cv2
 import numpy as np
 from .hud import Hud, chrome, grade, header_info
@@ -96,6 +96,7 @@ def process(engine, src, out=None, style=None, smart=None, progress=None, cancel
             on_proc(proc)
 
     look = style.get("grade") or {}
+    began = datetime.datetime.now()         # the clock runs with the video, not with the export
 
     def write(frame, dets, i):
         t = i / fps
@@ -103,7 +104,7 @@ def process(engine, src, out=None, style=None, smart=None, progress=None, cancel
         if style.get("detect", True):
             st = dict(style)
             if st.get("show_header", True):
-                st["header"] = header_info(engine, smart, t)
+                st["header"] = header_info(engine, smart, t, when=began + datetime.timedelta(seconds=t))
             hud.draw(img, dets, t, st)
             if style.get("chrome"):
                 chrome(img, len(hud.select(dets, style.get("density", "smart"), style.get("find"), style.get("color"), w, h)), t)
